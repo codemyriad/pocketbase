@@ -31,6 +31,7 @@ This extraction focuses on **Core CRUD** functionality: schema management and re
 | [field-types.md](./field-types.md) | All 14 field types with schema options and SQL mappings |
 | [scaffolds.json](./scaffolds.json) | Default collection templates (base, auth, view) |
 | [component-map.md](./component-map.md) | Component dependencies and simplification opportunities |
+| [testing.md](./testing.md) | Testing strategy, unit tests, E2E tests |
 
 ---
 
@@ -292,6 +293,83 @@ See [component-map.md](./component-map.md) for dependency details.
 
 ---
 
+## Testing
+
+**Important:** The PocketBase admin UI has **no frontend tests**. The Go backend has comprehensive API tests that serve as the source of truth for expected behavior.
+
+See [testing.md](./testing.md) for:
+- Unit test examples for SqliteClient
+- Filter parser test cases
+- Component integration tests
+- E2E test setup with Playwright
+- API contract reference from Go tests
+
+### Test Priority
+
+| Area | Priority | Rationale |
+|------|----------|-----------|
+| SqliteClient | Critical | Novel code, data integrity |
+| FilterParser | Critical | Complex parsing logic |
+| Store actions | High | State management correctness |
+| Components | Medium | Mostly unchanged from PocketBase |
+
+---
+
+## Important Notes & Caveats
+
+### Things to Watch Out For
+
+1. **No Undo/Redo** - Schema changes and record deletions are permanent. Consider adding confirmation dialogs or soft-delete.
+
+2. **ID Generation** - PocketBase uses 15-character alphanumeric IDs. Your implementation should match this for compatibility.
+
+3. **Date Format** - All dates are ISO 8601 strings with milliseconds: `2024-01-15T10:30:00.000Z`
+
+4. **JSON Fields** - Stored as TEXT in SQLite. Parse on read, stringify on write.
+
+5. **Relation Integrity** - PocketBase validates that relation targets exist. Your SqliteClient should too, or defer to SQLite foreign keys.
+
+6. **Index Syntax** - Collection indexes use SQLite CREATE INDEX syntax with `{tableName}` placeholder that gets replaced.
+
+7. **System Collections** - PocketBase has system collections (`_superusers`, `_mfas`, etc.) that can't be deleted. For wa-sqlite, you likely don't need these.
+
+8. **Field IDs** - Each field has a stable `id` separate from `name`. This allows field renames without breaking references.
+
+9. **BroadcastChannel** - The UI uses BroadcastChannel for cross-tab sync. This works in browsers but not in Node.js tests (mock it).
+
+10. **CommonHelper.js** - This 68KB file contains many utilities. Extract only what you need to reduce bundle size.
+
+### SQLite-Specific Considerations
+
+1. **No ALTER TABLE DROP COLUMN** - SQLite requires table recreation to remove columns. The `migrateTable` function handles this.
+
+2. **LIKE is Case-Sensitive** - Add `COLLATE NOCASE` for case-insensitive searches, or use `LOWER()`.
+
+3. **No Native JSON Functions** - wa-sqlite may not have JSON1 extension. Store JSON as TEXT and parse in JavaScript.
+
+4. **Transaction Handling** - Wrap multi-statement operations in transactions (collection create = metadata INSERT + CREATE TABLE).
+
+5. **WAL Mode** - Consider enabling WAL mode for better concurrent read performance: `PRAGMA journal_mode=WAL`
+
+### Bundle Size Concerns
+
+The full UI is ~2.4MB bundled. To reduce:
+
+| Remove | Savings |
+|--------|---------|
+| TinyMCE | ~800KB |
+| Leaflet | ~150KB |
+| Unused icons from `_icons.scss` | ~100KB |
+| CodeMirror languages you don't need | ~50KB each |
+
+### Browser Compatibility
+
+- **wa-sqlite** requires WebAssembly and SharedArrayBuffer (or fallback)
+- **BroadcastChannel** - Not in Safari < 15.4
+- **structuredClone** - Not in older browsers (polyfill available)
+
+---
+
 ## License
 
 PocketBase is [MIT licensed](https://github.com/pocketbase/pocketbase/blob/master/LICENSE.md). This extraction documentation is provided for educational and development purposes.
@@ -305,3 +383,5 @@ PocketBase is [MIT licensed](https://github.com/pocketbase/pocketbase/blob/maste
 - [PocketBase JS SDK](https://github.com/pocketbase/js-sdk)
 - [wa-sqlite](https://github.com/nicklockwood/nicklockwood)
 - [Svelte Documentation](https://svelte.dev/docs)
+- [Vitest](https://vitest.dev/) - Recommended test framework
+- [Playwright](https://playwright.dev/) - E2E testing
