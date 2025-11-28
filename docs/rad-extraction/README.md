@@ -44,9 +44,10 @@ This extraction focuses on **Core CRUD** functionality: schema management and re
 │  ─────────────   │  ────────────────────    │  ──────────   │
 │  collections.js  │  PageRecords.svelte      │  ApiClient.js │
 │  app.js          │  RecordsList.svelte      │  CommonHelper │
-│  toasts.js       │  RecordUpsertPanel       │               │
-│  errors.js       │  CollectionUpsertPanel   │               │
-│  confirmation.js │  + 50 more components    │               │
+│  toasts.js       │  RecordsCount.svelte     │               │
+│  errors.js       │  RecordUpsertPanel       │               │
+│  confirmation.js │  CollectionUpsertPanel   │               │
+│                  │  + 50 more components    │               │
 ├─────────────────────────────────────────────────────────────┤
 │                     PocketBase JS SDK                       │
 │                    (replace with SqliteClient)              │
@@ -137,7 +138,9 @@ interface Record {
 
 ## Quick Start
 
-### 1. Set Up New Project
+### Approach A: Clean Project (Recommended for learning)
+
+#### 1. Set Up New Project
 
 ```bash
 npm create vite@latest my-rad-admin -- --template svelte
@@ -145,71 +148,39 @@ cd my-rad-admin
 npm install sass luxon svelte-flatpickr svelte-spa-router
 ```
 
-### 2. Implement Data Layer
+#### 2. Implement Data Layer
 
-Replace `ApiClient.js` with `SqliteClient.js` that wraps wa-sqlite:
+Replace `ApiClient.js` with `SqliteClient.js` that wraps wa-sqlite. See [api-replacement.md](./api-replacement.md) for the full implementation, including the Recursive Descent Filter Parser.
 
-```javascript
-// Key methods to implement
-class SqliteClient {
-  collections = {
-    getScaffolds: () => SCAFFOLDS,
-    getFullList: () => sql("SELECT * FROM _pb_collections"),
-    create: (data) => createCollectionAndTable(data),
-    update: (id, data) => updateCollectionAndTable(id, data),
-    delete: (id) => deleteCollectionAndTable(id),
-  };
-
-  collection(name) {
-    return {
-      getList: (page, perPage, opts) => paginatedQuery(...),
-      getOne: (id) => sql("SELECT * FROM ? WHERE id = ?", ...),
-      create: (data) => sql("INSERT INTO ? ...", ...),
-      update: (id, data) => sql("UPDATE ? SET ... WHERE id = ?", ...),
-      delete: (id) => sql("DELETE FROM ? WHERE id = ?", ...),
-    };
-  }
-}
-```
-
-See [api-replacement.md](./api-replacement.md) for full implementation.
-
-### 3. Extract Components
+#### 3. Extract Components
 
 Follow the checklist in [extraction-checklist.md](./extraction-checklist.md):
 
 ```bash
-# Copy stores
-cp pocketbase/ui/src/stores/{app,collections,toasts,errors,confirmation}.js src/stores/
-
-# Copy base components
-cp pocketbase/ui/src/components/base/*.svelte src/components/base/
-
-# Copy collection components
-cp -r pocketbase/ui/src/components/collections src/components/
-
-# Copy record components
-cp -r pocketbase/ui/src/components/records src/components/
-
-# Copy styles
-cp pocketbase/ui/src/scss/*.scss src/scss/
+# Run the extraction script provided in the checklist
+./extract.sh
 ```
 
-### 4. Update Imports
+#### 4. Update Imports & Remove Auth
 
 Find and replace throughout:
-
-```javascript
-// Before
-import ApiClient from "@/utils/ApiClient";
-
-// After
-import ApiClient from "@/utils/SqliteClient";
-```
-
-### 5. Remove Auth Code
+`import ApiClient from "@/utils/ApiClient"` → `import ApiClient from "@/utils/SqliteClient"`
 
 Delete superuser checks and auth-related imports from extracted components.
+
+---
+
+### Approach B: Fork & Prune (Recommended for strict parity)
+
+Instead of copying files to a new project, you can fork the PocketBase repository and remove the Go backend.
+
+1. **Clone** the repo: `git clone https://github.com/pocketbase/pocketbase.git`
+2. **Move** UI to root: `mv ui/* . && rm -rf ui`
+3. **Prune** backend files: `rm -rf .github cmd core examples tools`
+4. **Install** dependencies: `npm install`
+5. **Modify**: Follow the "Replacement" steps in [extraction-checklist.md](./extraction-checklist.md).
+
+**Benefit:** This preserves git history for components and ensures exact dependency version matching (e.g. `sass` version).
 
 ---
 

@@ -558,9 +558,10 @@ mkdir -p $TARGET/scss
 cp $PB_UI/scss/{main,_vars,_reset,_base,_form,_table,_layout,_grid,_accordion,_dropdown,_overlay_panel,_tabs,_tooltip,_searchbar,_schema_field,_bulkbar,_animations,_mixins,_icons,_fonts,_flatpickr}.scss $TARGET/scss/
 
 # Static assets
-mkdir -p public/{fonts,images}
+mkdir -p public/{fonts,images,libs}
 cp -r $PB_UI/../public/fonts/* public/fonts/
 cp -r $PB_UI/../public/images/* public/images/
+cp -r $PB_UI/../public/libs/* public/libs/
 
 echo "Extraction complete. Now run the modification steps."
 ```

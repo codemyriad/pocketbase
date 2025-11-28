@@ -103,6 +103,7 @@ class SqliteClient {
     create(data: object): Promise<Record>;
     update(id: string, data: object): Promise<Record>;
     delete(id: string): Promise<void>;
+    expand(records: Record[], expandStr: string): Promise<Record[]>; // Helper
   };
 
   // Error handling (matches PocketBase SDK pattern)
@@ -191,16 +192,18 @@ export class SqliteClient {
         updated: new Date().toISOString(),
       };
 
-      // Insert metadata
-      await this.db.run(`
-        INSERT INTO _pb_collections (id, name, type, system, fields, indexes, options, created, updated)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `, [collection.id, collection.name, collection.type, collection.system,
-          collection.fields, collection.indexes, collection.options,
-          collection.created, collection.updated]);
+      await this.db.transaction(async () => {
+          // Insert metadata
+          await this.db.run(`
+            INSERT INTO _pb_collections (id, name, type, system, fields, indexes, options, created, updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `, [collection.id, collection.name, collection.type, collection.system,
+              collection.fields, collection.indexes, collection.options,
+              collection.created, collection.updated]);
 
-      // Create the actual table
-      await this.createTable(collection.name, data.fields || []);
+          // Create the actual table
+          await this.createTable(collection.name, data.fields || []);
+      });
 
       return this.collections.getOne(collection.id);
     },
@@ -229,20 +232,22 @@ export class SqliteClient {
       values.push(new Date().toISOString());
       values.push(id);
 
-      await this.db.run(
-        `UPDATE _pb_collections SET ${updates.join(", ")} WHERE id = ?`,
-        values
-      );
+      await this.db.transaction(async () => {
+          await this.db.run(
+            `UPDATE _pb_collections SET ${updates.join(", ")} WHERE id = ?`,
+            values
+          );
 
-      // Handle schema changes
-      if (data.fields) {
-        await this.migrateTable(existing.name, existing.fields, data.fields);
-      }
-      if (data.name && data.name !== existing.name) {
-        await this.db.run(
-          `ALTER TABLE "${existing.name}" RENAME TO "${data.name}"`
-        );
-      }
+          // Handle schema changes
+          if (data.fields) {
+            await this.migrateTable(existing.name, existing.fields, data.fields);
+          }
+          if (data.name && data.name !== existing.name) {
+            await this.db.run(
+              `ALTER TABLE "${existing.name}" RENAME TO "${data.name}"`
+            );
+          }
+      });
 
       return this.collections.getOne(id);
     },
@@ -252,9 +257,11 @@ export class SqliteClient {
       if (collection.system) {
         throw new Error("Cannot delete system collection");
       }
-
-      await this.db.run("DELETE FROM _pb_collections WHERE id = ?", [id]);
-      await this.db.run(`DROP TABLE IF EXISTS "${collection.name}"`);
+      
+      await this.db.transaction(async () => {
+          await this.db.run("DELETE FROM _pb_collections WHERE id = ?", [id]);
+          await this.db.run(`DROP TABLE IF EXISTS "${collection.name}"`);
+      });
     },
 
     truncate: async (id: string): Promise<void> => {
@@ -286,6 +293,13 @@ export class SqliteClient {
           `SELECT * FROM "${tableName}" ${where} ${orderBy} LIMIT ? OFFSET ?`,
           [...params, perPage, offset]
         );
+        
+        let parsedItems = items.map((row) => this.parseRecordRow(row, collection));
+        
+        // Handle expansions if requested
+        if (options.expand) {
+            parsedItems = await this.expandRelations(parsedItems, collection, options.expand);
+        }
 
         // Get total (unless skipped)
         let totalItems = 0;
@@ -302,7 +316,7 @@ export class SqliteClient {
           perPage,
           totalItems,
           totalPages: Math.ceil(totalItems / perPage),
-          items: items.map((row) => this.parseRecordRow(row, collection)),
+          items: parsedItems,
         };
       },
 
@@ -315,7 +329,13 @@ export class SqliteClient {
           `SELECT * FROM "${collection.name}" ${where} ${orderBy}`,
           params
         );
-        return rows.map((row) => this.parseRecordRow(row, collection));
+        let items = rows.map((row) => this.parseRecordRow(row, collection));
+        
+        if (options.expand) {
+            items = await this.expandRelations(items, collection, options.expand);
+        }
+        
+        return items;
       },
 
       getOne: async (id: string): Promise<Record> => {
@@ -383,6 +403,57 @@ export class SqliteClient {
   // ─────────────────────────────────────────────
   // Helper Methods
   // ─────────────────────────────────────────────
+  
+  private async expandRelations(records: Record[], collection: Collection, expandStr: string): Promise<Record[]> {
+      const expandFields = expandStr.split(",").map(s => s.trim());
+      
+      // We use a simple N+1 query strategy here which is acceptable 
+      // for local SQLite databases (zero network latency).
+      
+      for (const fieldName of expandFields) {
+          const field = collection.fields.find(f => f.name === fieldName);
+          if (!field || field.type !== 'relation') continue;
+          
+          const relatedCollectionId = field.options.collectionId;
+          
+          // Collect all related IDs
+          const idsToFetch = new Set();
+          for (const rec of records) {
+              const val = rec[fieldName];
+              if (Array.isArray(val)) {
+                  val.forEach(id => idsToFetch.add(id));
+              } else if (val) {
+                  idsToFetch.add(val);
+              }
+          }
+          
+          if (idsToFetch.size === 0) continue;
+          
+          // Fetch related records
+          // SELECT * FROM relatedTable WHERE id IN (...)
+          const relatedCollection = await this.collections.getOne(relatedCollectionId);
+          const placeholders = Array.from(idsToFetch).map(() => "?").join(",");
+          const relatedRows = await this.db.selectAll(
+              `SELECT * FROM "${relatedCollection.name}" WHERE id IN (${placeholders})`,
+              Array.from(idsToFetch)
+          );
+          const relatedMap = new Map(relatedRows.map(r => [r.id, this.parseRecordRow(r, relatedCollection)]));
+          
+          // Attach to records
+          for (const rec of records) {
+              const val = rec[fieldName];
+              if (!rec.expand) rec.expand = {};
+              
+              if (Array.isArray(val)) {
+                  rec.expand[fieldName] = val.map(id => relatedMap.get(id)).filter(Boolean);
+              } else if (val) {
+                  rec.expand[fieldName] = relatedMap.get(val) || null;
+              }
+          }
+      }
+      
+      return records;
+  }
 
   private generateId(prefix: string = ""): string {
     const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -476,13 +547,9 @@ export class SqliteClient {
     oldFields: Field[],
     newFields: Field[]
   ) {
-    // SQLite doesn't support all ALTER TABLE operations
-    // For simplicity, use the 12-step migration:
-    // 1. Create new table with new schema
-    // 2. Copy data from old table
-    // 3. Drop old table
-    // 4. Rename new table
-
+    // Migration is wrapped in a transaction by the caller or we can verify here.
+    // 12-step migration pattern safely:
+    
     const tempName = `_${tableName}_new`;
     await this.createTable(tempName, newFields);
 
@@ -506,37 +573,9 @@ export class SqliteClient {
 
   private buildWhereClause(filter?: string): { where: string; params: any[] } {
     if (!filter) return { where: "", params: [] };
-
-    // Simple filter translation (expand as needed)
-    // PocketBase syntax: field = "value" && field != "value" || field ~ "pattern"
-    // SQL syntax: field = ? AND field != ? OR field LIKE ?
-
-    let sql = filter
-      .replace(/&&/g, " AND ")
-      .replace(/\|\|/g, " OR ")
-      .replace(/~/g, " LIKE ")
-      .replace(/!~/g, " NOT LIKE ");
-
-    // Extract string literals and replace with placeholders
-    const params: any[] = [];
-    sql = sql.replace(/"([^"]*)"/g, (_, value) => {
-      // Handle LIKE patterns
-      if (value.includes("%")) {
-        params.push(value);
-      } else {
-        params.push(value);
-      }
-      return "?";
-    });
-
-    // Handle ~ operator (contains)
-    sql = sql.replace(/LIKE \?/g, () => {
-      const idx = params.length - 1;
-      if (!params[idx].includes("%")) {
-        params[idx] = `%${params[idx]}%`;
-      }
-      return "LIKE ?";
-    });
+    
+    const parser = new FilterParser(filter);
+    const { sql, params } = parser.parse();
 
     return { where: `WHERE ${sql}`, params };
   }
@@ -576,12 +615,155 @@ export class SqliteClient {
       setErrors(err.data);
     }
   }
+}
 
-  // Auth stub (no-op for local-only mode)
-  authStore = {
-    isValid: true,
-    clear: () => {},
-  };
+// ─────────────────────────────────────────────
+// Recursive Descent Filter Parser
+// ─────────────────────────────────────────────
+
+class FilterParser {
+  private input: string;
+  private pos: number = 0;
+  private params: any[] = [];
+
+  constructor(input: string) {
+    this.input = input;
+  }
+
+  parse() {
+    const sql = this.parseExpression();
+    return { sql, params: this.params };
+  }
+
+  // Helper to peek next char
+  private peek() {
+    return this.pos < this.input.length ? this.input[this.pos] : null;
+  }
+  
+  // Helper to consume next char
+  private consume() {
+    return this.input[this.pos++];
+  }
+
+  // Skip whitespace
+  private skipWhitespace() {
+    while (/\s/.test(this.peek() || "")) this.consume();
+  }
+
+  private parseExpression(): string {
+    return this.parseOr();
+  }
+
+  private parseOr(): string {
+    let left = this.parseAnd();
+    
+    this.skipWhitespace();
+    while (this.input.startsWith("||", this.pos)) {
+      this.pos += 2; // consume ||
+      const right = this.parseAnd();
+      left = `(${left} OR ${right})`;
+      this.skipWhitespace();
+    }
+    
+    return left;
+  }
+
+  private parseAnd(): string {
+    let left = this.parseAtom();
+    
+    this.skipWhitespace();
+    while (this.input.startsWith("&&", this.pos)) {
+      this.pos += 2; // consume &&
+      const right = this.parseAtom();
+      left = `(${left} AND ${right})`;
+      this.skipWhitespace();
+    }
+    
+    return left;
+  }
+
+  private parseAtom(): string {
+    this.skipWhitespace();
+    const char = this.peek();
+
+    if (char === "(") {
+      this.consume();
+      const expr = this.parseExpression();
+      this.consume(); // consume )
+      return `(${expr})`;
+    }
+
+    // Parse condition: field op value
+    const field = this.parseIdentifier();
+    this.skipWhitespace();
+    const op = this.parseOperator();
+    this.skipWhitespace();
+    const value = this.parseValue();
+
+    return this.buildCondition(field, op, value);
+  }
+
+  private parseIdentifier() {
+    // Simple alphanumeric + . _ 
+    const start = this.pos;
+    while (/[a-zA-Z0-9_.]/.test(this.peek() || "")) this.consume();
+    return this.input.slice(start, this.pos);
+  }
+
+  private parseOperator() {
+    const ops = ["!=", ">=", "<=", "=", ">", "<", "~", "!~"];
+    for (const op of ops) {
+      if (this.input.startsWith(op, this.pos)) {
+        this.pos += op.length;
+        return op;
+      }
+    }
+    throw new Error(`Unknown operator at ${this.pos}`);
+  }
+
+  private parseValue() {
+    const char = this.peek();
+    
+    // String
+    if (char === '"' || char === "'") {
+      const quote = this.consume();
+      let val = "";
+      while (this.peek() !== quote && this.peek() !== null) {
+        // Handle simple escapes if needed, mostly just literal chars for now
+        val += this.consume(); 
+      }
+      this.consume(); // closing quote
+      return val;
+    }
+    
+    // Number/Boolean/Null
+    const start = this.pos;
+    while (/[a-zA-Z0-9.-]/.test(this.peek() || "")) this.consume();
+    const raw = this.input.slice(start, this.pos);
+    
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    if (raw === "null") return null;
+    const num = Number(raw);
+    return isNaN(num) ? raw : num;
+  }
+
+  private buildCondition(field: string, op: string, value: any): string {
+    // Translate ops to SQL
+    let sqlOp = op;
+    if (op === "~") sqlOp = "LIKE";
+    if (op === "!~") sqlOp = "NOT LIKE";
+
+    // Handle LIKE wildcards
+    if (sqlOp === "LIKE" || sqlOp === "NOT LIKE") {
+        if (typeof value === 'string' && !value.includes("%")) {
+            value = `%${value}%`;
+        }
+    }
+
+    this.params.push(value);
+    return `"${field}" ${sqlOp} ?`;
+  }
 }
 
 // Singleton export
@@ -626,21 +808,21 @@ export default {
 | `\|\|` | `OR` | `a = 1 \|\| b = 2` → `a = ? OR b = ?` |
 | `()` | `()` | Same grouping |
 
-### Advanced Filter Features (implement as needed)
+### Advanced Filter Features
 
-```javascript
-// Relation expansion (simplified - requires JOINs)
-// PocketBase: author.name = "John"
-// SQL: JOIN authors ON records.author = authors.id WHERE authors.name = ?
+The `FilterParser` class provided implements a Recursive Descent Parser. This handles:
+- Nested parentheses `(a=1 || (b=2 && c=3))`
+- String literals with special characters `"Fish && Chips"`
+- Mixed operators
 
-// Array contains (for select/relation multi-value)
-// PocketBase: tags ?= "featured"
-// SQL: JSON_EXTRACT(tags, '$') LIKE '%"featured"%'
+### Relation Expansion
 
-// Date comparisons
-// PocketBase: created >= "2024-01-01"
-// SQL: created >= ?
-```
+The `expandRelations` helper method implements an "N+1" query strategy:
+1. Extract all unique relation IDs from the fetched records.
+2. Perform a single `SELECT * FROM related WHERE id IN (...)` for each relation field.
+3. Map the results back to the original records.
+
+This is highly efficient in a local SQLite environment where network latency is zero.
 
 ---
 
@@ -764,45 +946,21 @@ describe("SqliteClient", () => {
 
 ## Caveats and Limitations
 
-### 1. No Relation Expansion
-
-The simple implementation doesn't support `expand` queries. To add:
-
-```javascript
-// Implement JOIN logic for relations
-async expandRelations(record, collection, expandFields) {
-  for (const expandField of expandFields.split(",")) {
-    const field = collection.fields.find(f => f.name === expandField);
-    if (field?.type === "relation") {
-      const relatedId = record[expandField];
-      if (relatedId) {
-        record.expand = record.expand || {};
-        record.expand[expandField] = await this.collection(field.collectionId).getOne(relatedId);
-      }
-    }
-  }
-}
-```
-
-### 2. No File Handling
+### 1. No File Handling
 
 File fields store references but don't handle uploads. For wa-sqlite:
 - Store file as base64 in the record
 - Or store in IndexedDB and reference by key
 - Or use browser File API with ObjectURLs
 
-### 3. Limited Filter Syntax
-
-The basic filter translation handles simple cases. Complex expressions may need a proper parser. Consider using a library like `pocketbase-filter-parser` or writing a recursive descent parser.
-
-### 4. No Real-time Updates
+### 2. No Real-time Updates
 
 PocketBase uses SSE for real-time. In a browser-only context, consider:
 - BroadcastChannel for cross-tab sync (already used by PocketBase UI)
 - SharedWorker for shared state
 - Or simply poll/refresh on focus
 
-### 5. SQLite Limitations
+### 3. SQLite Limitations
 
 - No `ALTER TABLE DROP COLUMN` (use table recreation)
 - No native JSON functions in older SQLite (wa-sqlite varies)
