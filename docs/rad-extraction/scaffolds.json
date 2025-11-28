@@ -1,0 +1,142 @@
+{
+  "base": {
+    "id": "",
+    "name": "",
+    "type": "base",
+    "system": false,
+    "fields": [
+      {
+        "id": "",
+        "name": "id",
+        "type": "text",
+        "system": true,
+        "hidden": false,
+        "presentable": false,
+        "required": true,
+        "min": 15,
+        "max": 15,
+        "pattern": "^[a-z0-9]+$",
+        "autogeneratePattern": "[a-z0-9]{15}",
+        "primaryKey": true
+      }
+    ],
+    "indexes": [],
+    "listRule": null,
+    "viewRule": null,
+    "createRule": null,
+    "updateRule": null,
+    "deleteRule": null,
+    "options": {}
+  },
+  "auth": {
+    "id": "",
+    "name": "",
+    "type": "auth",
+    "system": false,
+    "fields": [
+      {
+        "id": "",
+        "name": "id",
+        "type": "text",
+        "system": true,
+        "hidden": false,
+        "presentable": false,
+        "required": true,
+        "min": 15,
+        "max": 15,
+        "pattern": "^[a-z0-9]+$",
+        "autogeneratePattern": "[a-z0-9]{15}",
+        "primaryKey": true
+      },
+      {
+        "id": "",
+        "name": "password",
+        "type": "password",
+        "system": true,
+        "hidden": true,
+        "presentable": false,
+        "required": true,
+        "min": 8,
+        "max": 72,
+        "pattern": "",
+        "cost": 12
+      },
+      {
+        "id": "",
+        "name": "tokenKey",
+        "type": "text",
+        "system": true,
+        "hidden": true,
+        "presentable": false,
+        "required": true,
+        "min": 30,
+        "max": 60,
+        "pattern": "",
+        "autogeneratePattern": "[a-zA-Z0-9]{50}"
+      },
+      {
+        "id": "",
+        "name": "email",
+        "type": "email",
+        "system": true,
+        "hidden": false,
+        "presentable": false,
+        "required": true,
+        "exceptDomains": [],
+        "onlyDomains": []
+      },
+      {
+        "id": "",
+        "name": "emailVisibility",
+        "type": "bool",
+        "system": true,
+        "hidden": false,
+        "presentable": false,
+        "required": false
+      },
+      {
+        "id": "",
+        "name": "verified",
+        "type": "bool",
+        "system": true,
+        "hidden": false,
+        "presentable": false,
+        "required": false
+      }
+    ],
+    "indexes": [
+      "CREATE UNIQUE INDEX `__pb_users_auth_idx_email__` ON `{tableName}` (`email`) WHERE `email` != ''"
+    ],
+    "listRule": null,
+    "viewRule": null,
+    "createRule": null,
+    "updateRule": null,
+    "deleteRule": null,
+    "options": {
+      "allowEmailAuth": true,
+      "allowOAuth2Auth": true,
+      "allowUsernameAuth": false,
+      "minPasswordLength": 8,
+      "requireEmail": true,
+      "onlyVerified": false,
+      "manageRule": null,
+      "authRule": ""
+    }
+  },
+  "view": {
+    "id": "",
+    "name": "",
+    "type": "view",
+    "system": false,
+    "fields": [],
+    "indexes": [],
+    "listRule": null,
+    "viewRule": null,
+    "createRule": null,
+    "updateRule": null,
+    "deleteRule": null,
+    "options": {
+      "query": ""
+    }
+  }
+}
